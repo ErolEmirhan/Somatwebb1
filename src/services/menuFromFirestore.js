@@ -11,6 +11,7 @@ import {
   deriveSectionTitle,
 } from '../data/menuAutoPrefixGroups'
 import { sanitizeMenuPanelsForSaladDescriptions } from '../utils/sanitizeSaladDescriptions'
+import { fallbackMenuImageById } from '../utils/resolveMenuImageSrc'
 
 const CATEGORIES_COLLECTION =
   import.meta.env.VITE_FIREBASE_CATEGORIES_COLLECTION || 'categories'
@@ -83,7 +84,8 @@ function normalizeItem(raw) {
   const description = str(raw.description ?? raw.aciklama ?? '') || undefined
   const note = str(raw.note ?? raw.not ?? '') || undefined
   const glutenFree = Boolean(raw.glutenFree ?? raw.gluten_free ?? raw.glutensiz)
-  const image = readImage(raw)
+  // Adisyondaki menü paketi yeniden kurulunca Firestore'da image null kalabiliyor → statik yedek
+  const image = readImage(raw) ?? fallbackMenuImageById(raw.id, name)
   return {
     name,
     price,
