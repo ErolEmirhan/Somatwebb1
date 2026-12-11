@@ -497,10 +497,144 @@ function sortPanels(panels) {
   })
 }
 
+/* ------------------------------------------------------------------ */
+/* Önbellek + zaman aşımı: menü hiçbir koşulda "Hazırlanıyor"da kalmaz. */
+/* ------------------------------------------------------------------ */
+
+const CACHE_KEY = 'sultansomati.menuPanels.v1'
+/** Firestore bu sürede cevap vermezse yerel/önbellek menü gösterilir */
+const FIRESTORE_TIMEOUT_MS = 7000
+
+let memoryPanels = null
+let inflight = null
+const listeners = new Set()
+
+function readCache() {
+  if (memoryPanels) return memoryPanels
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed?.panels) && parsed.panels.length > 0) {
+      memoryPanels = parsed.panels
+      return memoryPanels
+    }
+  } catch {
+    /* bozuk önbellek yok sayılır */
+  }
+  return null
+}
+
+function stripImages(panels) {
+  return panels.map((p) => {
+    const { coverImage, ...rest } = p
+    const keepCover = coverImage && !String(coverImage).startsWith('data:') ? { coverImage } : {}
+    return {
+      ...rest,
+      ...keepCover,
+      sections: (p.sections || []).map((sec) => ({
+        ...sec,
+        items: (sec.items || []).map((it) => {
+          if (!it.image || !String(it.image).startsWith('data:')) return it
+          const { image, ...r } = it
+          return r
+        }),
+      })),
+    }
+  })
+}
+
+function writeCache(panels) {
+  memoryPanels = panels
+  try {
+    if (typeof localStorage === 'undefined') return
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), panels }))
+    } catch {
+      // Kota aşıldıysa (base64 görseller) görselsiz sürümü sakla
+      localStorage.setItem(
+        CACHE_KEY,
+        JSON.stringify({ t: Date.now(), panels: stripImages(panels) })
+      )
+    }
+  } catch {
+    /* depolama kapalı (gizli sekme vb.) — sorun değil */
+  }
+}
+
+/** Önbellekte (bellek veya localStorage) menü var mı */
+export function isMenuPanelsCached() {
+  return Boolean(readCache())
+}
+
+/** Anında gösterilecek menü: önbellek varsa o, yoksa yerel menuData */
+export function getInitialMenuPanels() {
+  return readCache() || finalizeMenuPanels(localMenuPanels)
+}
+
+/** Firestore'dan taze veri geldiğinde haber verir. Abonelikten çıkış fonksiyonu döner. */
+export function subscribeMenuPanels(fn) {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+
+function loadFresh() {
+  if (!inflight) {
+    inflight = fetchMenuPanelsUncached()
+      .then((r) => {
+        if (!r.usedFallback && Array.isArray(r.panels) && r.panels.length > 0) {
+          writeCache(r.panels)
+          listeners.forEach((fn) => {
+            try {
+              fn(r.panels)
+            } catch {
+              /* dinleyici hatası diğerlerini etkilemesin */
+            }
+          })
+        }
+        return r
+      })
+      .catch((e) => ({
+        panels: getInitialMenuPanels(),
+        usedFallback: true,
+        error: e?.message || String(e),
+      }))
+      .finally(() => {
+        // Sonraki sayfa geçişlerinde tekrar okumayalım; tam yenilemede tekrar denenir
+        setTimeout(() => {
+          inflight = null
+        }, 5 * 60 * 1000)
+      })
+  }
+  return inflight
+}
+
+/**
+ * Tüm sayfalar bunu kullanır: tek istek paylaşılır, en geç FIRESTORE_TIMEOUT_MS içinde
+ * mutlaka bir menü döner (önbellek ya da yerel menü). Geç gelen Firestore verisi
+ * subscribeMenuPanels ile sayfaya iletilir.
+ */
+export function fetchMenuPanelsFromFirestore() {
+  const fresh = loadFresh()
+  const timeout = new Promise((resolve) => {
+    setTimeout(() => {
+      const cached = readCache()
+      resolve({
+        panels: cached || finalizeMenuPanels(localMenuPanels),
+        usedFallback: !cached,
+        error: null,
+        timedOut: true,
+      })
+    }, FIRESTORE_TIMEOUT_MS)
+  })
+  return Promise.race([fresh, timeout])
+}
+
 /**
  * Öncelik: `categories` + `products` → sonra `MENU_ROOT_DOC` → `menu_panels` → yerel menuData.
  */
-export async function fetchMenuPanelsFromFirestore() {
+async function fetchMenuPanelsUncached() {
   if (!db) {
     if (import.meta.env.DEV) {
       console.info(

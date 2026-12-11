@@ -9,7 +9,12 @@ import {
   CategoryLuxuryLeftRail,
   CategoryLuxuryTriangleFlag,
 } from '../components/CategoryLuxuryLeftMark'
-import { fetchMenuPanelsFromFirestore } from '../services/menuFromFirestore'
+import {
+  fetchMenuPanelsFromFirestore,
+  getInitialMenuPanels,
+  isMenuPanelsCached,
+  subscribeMenuPanels,
+} from '../services/menuFromFirestore'
 import { BRAND } from '../config/brand'
 import { formatMenuProductDescription } from '../utils/sanitizeSaladDescriptions'
 
@@ -156,19 +161,36 @@ function MenuLoadingScreen() {
 export default function Menu() {
   const location = useLocation()
   const [expandedPanels, setExpandedPanels] = useState(new Set())
-  const [panels, setPanels] = useState(null)
+  // Önbellekte menü varsa anında göster; yoksa Firestore'u en fazla birkaç saniye bekle
+  const [panels, setPanels] = useState(() =>
+    isMenuPanelsCached() ? getInitialMenuPanels() : null
+  )
   const [menuLoadError, setMenuLoadError] = useState(null)
   const [imagePreview, setImagePreview] = useState(null)
 
   useEffect(() => {
     let cancelled = false
-    fetchMenuPanelsFromFirestore().then((r) => {
-      if (cancelled) return
-      setPanels(r.panels)
-      setMenuLoadError(r.error)
+    const unsubscribe = subscribeMenuPanels((fresh) => {
+      if (!cancelled && fresh?.length) setPanels(fresh)
     })
+    fetchMenuPanelsFromFirestore()
+      .then((r) => {
+        if (cancelled) return
+        if (Array.isArray(r.panels) && r.panels.length > 0) {
+          setPanels(r.panels)
+        } else {
+          setPanels((prev) => prev ?? getInitialMenuPanels())
+        }
+        setMenuLoadError(r.error)
+      })
+      .catch((e) => {
+        if (cancelled) return
+        setPanels((prev) => prev ?? getInitialMenuPanels())
+        setMenuLoadError(e?.message || String(e))
+      })
     return () => {
       cancelled = true
+      unsubscribe()
     }
   }, [])
 

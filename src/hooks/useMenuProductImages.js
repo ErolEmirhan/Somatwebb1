@@ -1,6 +1,9 @@
 import { useState, useEffect, useMemo } from 'react'
-import { menuPanels as localMenuPanels } from '../data/menuData'
-import { fetchMenuPanelsFromFirestore } from '../services/menuFromFirestore'
+import {
+  fetchMenuPanelsFromFirestore,
+  getInitialMenuPanels,
+  subscribeMenuPanels,
+} from '../services/menuFromFirestore'
 import {
   collectMenuProductImages,
   dedupeMenuProductImages,
@@ -14,10 +17,13 @@ export const MENU_VISUAL_FALLBACK_URLS = []
  * Uzaktan veri gelince liste güncellenir.
  */
 export function useMenuProductImages() {
-  const [panels, setPanels] = useState(localMenuPanels)
+  const [panels, setPanels] = useState(getInitialMenuPanels)
 
   useEffect(() => {
     let cancelled = false
+    const unsubscribe = subscribeMenuPanels((fresh) => {
+      if (!cancelled && fresh?.length) setPanels(fresh)
+    })
     fetchMenuPanelsFromFirestore().then((r) => {
       if (cancelled) return
       if (import.meta.env.PROD && r.error) {
@@ -27,6 +33,7 @@ export function useMenuProductImages() {
     })
     return () => {
       cancelled = true
+      unsubscribe()
     }
   }, [])
 
